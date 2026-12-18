@@ -254,10 +254,22 @@ select{background:var(--soft) linear-gradient(45deg,transparent 50%,#555 50%) ca
 .grid .selected.dim{opacity:1}
 .hero .actions button{box-shadow:0 2px 7px #10191812}
 
-.covers{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.covers button{border-radius:16px;background:var(--soft);padding:4px 4px 10px;display:grid;grid-template-columns:1fr auto;gap:8px;overflow:hidden;font-size:14px;text-align:left;position:relative}
-.covers span{margin-left:9px}
-.covers img{width:100%;aspect-ratio:1.5;object-fit:cover;grid-column:1/-1;border-radius:13px}
-.covers svg{margin-right:8px;opacity:0}
+.covers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.covers button{display:flex;flex-direction:column;min-width:0;border-radius:14px;background:var(--soft);padding:3px 3px 9px;gap:8px;position:relative;font-size:13px}
+.covers img{width:100%;aspect-ratio:1.5;object-fit:cover;border-radius:11px}
+.covers svg{position:absolute;top:7px;left:7px;padding:3px;width:19px;height:19px;opacity:0;background:var(--accent);color:white;border-radius:100%}
 .covers button[aria-pressed=true]{color:var(--accent-strong);background:var(--tint);box-shadow:0 0 0 2px var(--accent)}
 .covers button[aria-pressed=true] svg{opacity:1}
+.galleryNext{display:none;position:absolute;right:2%;top:1.5%;min-height:44px;min-width:56px}
+.hasGallery .galleryNext{display:inline-flex}
+.galleryNext span{display:flex;align-items:center;gap:4px;border-radius:16px;padding:7px 9px;background:#050b0b73;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.galleryNext i{width:5px;height:5px;background:#ffffff85;border-radius:9px;transition:width .2s}
+[data-cover="0"] .galleryNext i:first-child,[data-cover="1"] .galleryNext i:nth-child(2),[data-cover="2"] .galleryNext i:last-child{background:white;width:12px}
+.lift{margin-bottom:16px;container-type:inline-size}
+.lift h2{font-size:clamp(21px,7.1cqw,42px);letter-spacing:-.04em;margin:4.2cqw 0 2.3cqw}
+.lift .duration{font-size:clamp(13px,4cqw,18px)}
+.lift .track{margin:3cqw 0 0;background:#ffffff50;height:5px;width:40%}
+.lift .track div{background:#bdf1de}
+.lift .kicker{font-size:clamp(13px,4.3cqw,18px)}
+.hero.lift:before,[data-cover="1"] .hero:before,[data-cover="2"] .hero:before{background:linear-gradient(90deg,#05100fde 0%,#07151380 33%,transparent 62%)}
+@media(max-width:370px){.hero .white{padding:0 14px;font-size:14px}.covers{gap:7px}.covers button{font-size:12px}}

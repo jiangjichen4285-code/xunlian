@@ -26,39 +26,71 @@ const wd=k=>(dt(k).getDay()+6)%7, week='一二三四五六日',md=k=>`${dt(k).ge
 const names=['胸、肩、三头','背、二头','腿部','爬坡'], short=['胸','背','腿','休'],phase=p=>p===3?'休息日':'训练日 '+(p+1);
 const key='xunlian.v1.'+location.pathname.replace(/index\.html$/,'');
 let currentCover='',coverList=[],coverIndex=0,coverUrls=[];
-const prefKey=key+(seed?'.rackCover':'.standingCover');
+const prefKey=key+'.gallery.v1';
+const galleryNames=['健身房','户外球场','室内球馆'];
 function validCover(data){
- return typeof data==='string'&&data.length<18000000&&data.startsWith('data:image/png;base64,iVBORw0KGgo')&&data.length%4===2&&!/[^a-zA-Z0-9+/=]/.test(data.slice(22))
+ return typeof data==='string'&&data.length<18000000&&/^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)/.test(data)&&
+  data.split(',')[1].length%4===0&&!/[^a-zA-Z0-9+/=]/.test(data.split(',')[1])
 }
 function photoUrl(data){
- const raw=atob(data.slice(22)),bytes=new Uint8Array(raw.length);
+ const raw=atob(data.split(',')[1]),bytes=new Uint8Array(raw.length);
  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
- return URL.createObjectURL(new Blob([bytes],{type:'image/png'}))
+ return URL.createObjectURL(new Blob([bytes],{type:data.slice(5,data.indexOf(';'))}))
 }
 function selectCover(i,remember=false){
  if(!coverList[i])return;
  coverIndex=i;currentCover=coverList[i];
  document.documentElement.style.setProperty('--photo','url("'+coverUrls[i]+'")');
+ document.documentElement.dataset.cover=String(i);
  if(remember)try{localStorage.setItem(prefKey,String(i))}catch{toast('本次可见，无法保存偏好')}
- for(const b of document.querySelectorAll('[data-a^="chooseCover:"]'))b.setAttribute('aria-pressed',String(b.dataset.a==='chooseCover:'+i))
+ for(const b of document.querySelectorAll('[data-a^="chooseCover:"]'))b.setAttribute('aria-pressed',String(b.dataset.a==='chooseCover:'+i));
+ for(const b of document.querySelectorAll('.galleryNext'))b.setAttribute('aria-label',galleryLabel())
+}
+function galleryLabel(){return '当前封面为'+galleryNames[coverIndex]+'，轻点切换至'+galleryNames[(coverIndex+1)%3]}
+function galleryButton(){
+ return '<button class="galleryNext" data-a="nextCover" aria-label="'+galleryLabel()+'"><span><i></i><i></i><i></i></span></button>'
 }
 function installCovers(x,initial=false){
- let idx=x.coverIndex===1?1:0;
- if(initial)try{const v=localStorage.getItem(prefKey);if(v==='0'||v==='1')idx=+v}catch{}
- const list=[x.cover,x.altCover].filter(validCover);
- if(!list.length)return;
+ const list=[x.cover,...(x.courtCovers||[])];
+ if(!list.every(validCover))return;
+ let idx=x.coverIndex;
+ if(initial)try{const val=localStorage.getItem(prefKey);if(['0','1','2'].includes(val))idx=+val}catch{}
  const old=coverUrls;
  coverUrls=list.map(photoUrl);coverList=list;
- selectCover(list[idx]?idx:0,!initial);
- old.forEach(url=>URL.revokeObjectURL(url))
+ document.documentElement.classList.toggle('hasGallery',list.length===3);
+ selectCover(Number.isInteger(idx)&&list[idx]?idx:0,!initial);
+ old.forEach(url=>URL.revokeObjectURL(url));
+ if($('#galleryPanel'))$('#galleryPanel').innerHTML=choosePanel()
 }
 function coverPack(){
- return {cover:coverList[0],altCover:coverList[1],coverIndex}
+ return {cover:coverList[0],courtCovers:coverList.length===3?coverList.slice(1):undefined,coverIndex}
 }
 function choosePanel(){
- if(coverList.length!==2)return '';
- return `<p>训练封面</p><div class="covers">${coverUrls.map((src,i)=>`<button data-a="chooseCover:${i}" aria-pressed="${i===coverIndex}"><img alt="" src="${src}"><span>${i===0?'力量素描':'健身房人像'}</span>${I('check',14)}</button>`).join('')}</div>`
+ if(coverList.length!==3)return '';
+ return `<p>首页封面</p><div class="covers">${coverUrls.map((src,i)=>`<button data-a="chooseCover:${i}" aria-pressed="${i===coverIndex}"><img alt="" src="${src}"><span>${galleryNames[i]}</span>${I('check',14)}</button>`).join('')}</div>`
 }
+// The public site only holds ciphertext. Derive its key locally from the original private portrait.
+async function upgradeGallery(x){
+ if(x.courtCovers)return x;
+ const cover=x.altCover||x.cover;
+ if(!validCover(cover))throw Error('Missing portrait');
+ const base={cover,coverIndex:0};
+ try{
+  if(seed&&cover===coverList[0]&&coverList.length===3)return {...coverPack(),coverIndex:0};
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('xunlian/courts/v1/'+cover));
+  const k=await crypto.subtle.importKey('raw',digest,'AES-GCM',false,['decrypt']);
+  const res=await fetch('./courts-v1.bin');
+  if(!res.ok)throw Error('Missing gallery');
+  const bytes=new Uint8Array(await res.arrayBuffer());
+  const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(0,12)},k,bytes.subarray(12));
+  const photos=JSON.parse(new TextDecoder().decode(raw));
+  if(photos.length===2&&photos.every(validCover))base.courtCovers=photos
+ }catch{
+  // Older personal photos can still be used without the matching court expansion.
+ }
+ return base
+}
+
 function coverStore(data){
  return new Promise((resolve,reject)=>{
   const request=indexedDB.open(key+'.personal',1);
@@ -74,17 +106,24 @@ function coverStore(data){
   }
  })
 }
-async function saveCover(data){
- installCovers(data);
+let galleryGeneration=0;
+async function saveCover(data,initial=false){
+ const gen=++galleryGeneration;
+ const next=await upgradeGallery(data);
+ if(gen!==galleryGeneration)return false;
+ installCovers(next,initial);
+ if(initial&&data.courtCovers)return true;
  try{await coverStore(coverPack());return true}catch{return false}
 }
-if(seed?.cover){
- installCovers(seed,true);
- delete seed.cover;delete seed.altCover;delete seed.coverIndex
-}
-if(!seed)coverStore().then(data=>{
- if(data&&!currentCover)installCovers(typeof data==='string'?{cover:data}:data,true)
-}).catch(()=>{});
+const galleryReady=(async()=>{
+ if(seed?.cover){
+  installCovers(seed,true);
+  delete seed.cover;delete seed.courtCovers;delete seed.coverIndex;
+  return
+ }
+ const data=await coverStore();
+ if(data&&!galleryGeneration)await saveCover(typeof data==='string'?{cover:data}:data,true)
+})().catch(()=>{});
 
 let state, storageError=false;
 try{state=JSON.parse(localStorage.getItem(key))||seed}catch(e){storageError=true;state=seed}
@@ -145,10 +184,14 @@ function upcoming(){
 function home(){
  const p=phaseAt(day),l=state.logs[day],future=day>today();
  let rest=p===3, items=l?.items||state.plans[p];
- let hero=rest?`<div class="hero"><span class="kicker">${I('hill',19)} 休息日</span><h2>爬坡</h2><div class="duration">目标 40 分钟</div>
+ let hero=rest?`<div class="hero">${galleryButton()}<span class="kicker">${I('hill',19)} 休息日</span><h2>爬坡</h2><div class="duration">目标 40 分钟</div>
  <div class="actions">${future?'':btn(l?.done?'undoClimb':'finishClimb',I('check',18)+(l?.done?'已打卡':'完成打卡'),'white')}</div></div>`:
- ` <section class="workout"><div class="between"><div><div class="muted">${phase(p)}</div><h2>${names[p]}</h2></div>${btn('toPlan:'+p,I('edit',16)+'编辑计划','link')}</div>
- <div class="between meta"><span>${items.length} 个动作 · 共 ${items.length*4} 组</span><b>${finished(l)?'已完成':count(l)+' / '+items.length*4+' 组'}</b></div><div class="track"><div style="width:${100*count(l)/(items.length*4||1)}%"></div></div></section>
+ ` <section class="hero lift">${galleryButton()}<span class="kicker">${I('home',19)} ${phase(p)}</span>
+ <h2>${names[p]}</h2>
+ <div class="duration">${items.length} 个动作 · ${finished(l)?'已完成':count(l)+' / '+items.length*4+' 组'}</div>
+ <div class="track"><div style="width:${100*count(l)/(items.length*4||1)}%"></div></div>
+ <div class="actions">${btn('toPlan:'+p,I('edit',16)+'编辑计划','white')}</div></section>
+
  <div class="box exercises">${items.map((a,i)=>exercise(a,i,false,future)).join('')||'<p>暂无动作</p>'}</div>${btn('new:'+p,I('plus',18)+'添加动作','secondary full')}`;
  return head(day===today()?greeting():(future?'接下来的训练':'这一天的训练'),md(day)+'　星期'+week[wd(day)],day===today()?'':btn('day:'+today(),'今天','secondary'))+
  `<div class="layout"><div>${weekStrip()}${hero}</div>${upcoming()}</div>`
@@ -424,7 +467,7 @@ function align(d){
  ${btn('alignSave','更新日历','primary full')}`)
 }
 function settings(){
- modal(state.owner?esc(state.owner)+'的设置':'设置',`<div class="prefs">${choosePanel()}<p>训练安排</p>
+ modal(state.owner?esc(state.owner)+'的设置':'设置',`<div class="prefs"><div id="galleryPanel">${choosePanel()}</div><p>训练安排</p>
  ${btn('align:'+today(),I('repeat')+'校准训练周期<span class="grow"></span>'+I('right',16),'line')}
  <p>数据与备份</p>
  ${btn('export',I('download')+'导出备份','line')+btn('import',I('upload')+'导入计划或恢复备份','line')}
@@ -432,7 +475,8 @@ function settings(){
  <p>离线状态</p><b id="offline">${offlineText()}</b><p>在 iPhone 上，请先添加到主屏幕，再从桌面图标打开并导入计划。切到后台或锁屏时提示音可能无法播放，返回后会校准计时。</p></div>`)
 }
 const offlineText=()=>location.protocol==='file:'?'单文件版 · 已内置全部资源':offline?'离线资源已就绪':'离线资源尚未确认';
-function backup(){
+async function backup(){
+ await galleryReady;
  const a=document.createElement('a'),data={...state,timer:null,...coverPack()};
  let url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
  a.download='循练-'+today()+'.json';a.href=url;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)
@@ -450,7 +494,7 @@ window.addEventListener('storage',e=>{if(e.key===key&&e.newValue) {try{let x=JSO
 $('#file').onchange=async e=>{
  let f=e.target.files[0];if(!f)return;e.target.value='';
  try{
- let x=JSON.parse(await f.text());if(!validate(x)||x.cover&&!validCover(x.cover)||x.altCover&&!validCover(x.altCover))throw Error();
+ let x=JSON.parse(await f.text());if(!validate(x)||x.cover&&!validCover(x.cover)||x.altCover&&!validCover(x.altCover)||x.courtCovers&&(!validCover(x.cover)||!Array.isArray(x.courtCovers)||x.courtCovers.length!==2||!x.courtCovers.every(validCover)))throw Error();
  ask('导入训练数据？','包含 '+x.plans.flat().length+' 个动作和 '+Object.keys(x.logs).length+' 天记录。'+(state?'将替换当前全部数据，建议先导出原备份。':''),'确认导入',async()=>{
  let prev=state;state=migrate({version:1,owner:x.owner||state?.owner||'',plans:x.plans,anchor:x.anchor,logs:x.logs,timer:null});
  if(!save()){state=prev;return}
@@ -471,6 +515,7 @@ document.addEventListener('click',e=>{
  let [a,v,j]=b.dataset.a.split(':');
  switch(a){
  case 'close':sheet.close();return;
+ case 'nextCover':selectCover((coverIndex+1)%3,true);return;
  case 'chooseCover':selectCover(+v,true);return;
  case 'settings':settings();return;
  case 'align':align(v);return;
