@@ -1,4 +1,5 @@
 'use strict';
+const appRelease=8;
 const seed=null;
 const $=s=>document.querySelector(s), main=$('main'), sheet=$('dialog'), aside=$('aside');
 const icons={
@@ -66,7 +67,7 @@ function coverPack(){
  return {cover:coverList[0],courtCovers:coverList.length===3?coverList.slice(1):undefined,coverIndex}
 }
 function choosePanel(){
- if(coverList.length!==3)return '';
+ if(coverList.length!==3)return '<p>首页封面</p><div class="muted" id="galleryStatus">正在读取本机封面…</div>';
  return `<p>首页封面</p><div class="covers">${coverUrls.map((src,i)=>`<button data-a="chooseCover:${i}" aria-pressed="${i===coverIndex}"><img alt="" src="${src}"><span>${galleryNames[i]}</span>${I('check',14)}</button>`).join('')}</div>`
 }
 // The public site only holds ciphertext. Derive its key locally from the original private portrait.
@@ -472,7 +473,12 @@ function settings(){
  <p>数据与备份</p>
  ${btn('export',I('download')+'导出备份','line')+btn('import',I('upload')+'导入计划或恢复备份','line')}
  <p>个人封面和记录保存在这个设备上，导出的备份也会包含封面。请定期导出到「文件」或 iCloud 云盘，尤其是换机和清理数据前。</p>
- <p>离线状态</p><b id="offline">${offlineText()}</b><p>在 iPhone 上，请先添加到主屏幕，再从桌面图标打开并导入计划。切到后台或锁屏时提示音可能无法播放，返回后会校准计时。</p></div>`)
+ <p>循练 · v${appRelease}</p><div class="between"><b id="offline">${offlineText()}</b>${canUpdate?btn('checkUpdate',updateLabel(),'link'):''}</div><p>在 iPhone 上，请先添加到主屏幕，再从桌面图标打开并导入计划。切到后台或锁屏时提示音可能无法播放，返回后会校准计时。</p></div>`)
+ galleryReady.then(showGalleryStatus)
+}
+function showGalleryStatus(){
+ const el=$('#galleryStatus');
+ if(el)el.innerHTML='尚未加载三张封面。请联网重试，或导入新版计划并选择「只更新封面，保留训练记录」。'+(currentCover&&canUpdate?btn('retryGallery','重新加载封面','link'):'')
 }
 const offlineText=()=>location.protocol==='file:'?'单文件版 · 已内置全部资源':offline?'离线资源已就绪':'离线资源尚未确认';
 async function backup(){
@@ -515,6 +521,11 @@ document.addEventListener('click',e=>{
  let [a,v,j]=b.dataset.a.split(':');
  switch(a){
  case 'close':sheet.close();return;
+ case 'checkUpdate':checkUpdate(true);return;
+ case 'retryGallery':{
+  b.disabled=true;b.textContent='正在加载…';
+  saveCover(coverPack(),true).then(()=>{showGalleryStatus();toast(coverList.length===3?'封面已更新':'封面尚未就绪')}).catch(showGalleryStatus);return
+ }
  case 'nextCover':selectCover((coverIndex+1)%3,true);return;
  case 'chooseCover':selectCover(+v,true);return;
  case 'settings':settings();return;
@@ -574,8 +585,51 @@ document.addEventListener('click',e=>{
 sheet.addEventListener('close',()=>{if($('#toast'))document.body.append($('#toast'))});
 sheet.addEventListener('click',e=>{if(e.target===sheet){const r=sheet.getBoundingClientRect();if(e.clientY<r.top||e.clientY>r.bottom||e.clientX<r.left||e.clientX>r.right)sheet.close()}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
-if(location.protocol!=='file:'&&'serviceWorker' in navigator){
- navigator.serviceWorker.addEventListener('message',e=>{offline=!!e.data?.ready;if($('#offline'))$('#offline').textContent=offlineText()});
- navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('ready')).catch(()=>toast('尚未开启离线使用'))
+const canUpdate=location.protocol!=='file:'&&'serviceWorker' in navigator;
+let newer=false,checking=false,lastCheck=0;
+function updateLabel(){return newer?'打开新版':checking?'正在检查…':'检查更新'}
+function updateButton(){
+ const b=$('[data-a="checkUpdate"]');
+ if(b){b.disabled=checking&&!newer;b.textContent=updateLabel()}
+}
+async function checkUpdate(manual=false){
+ if(manual&&newer){location.reload();return}
+ if(checking||newer||!manual&&Date.now()-lastCheck<300000)return;
+ if(!navigator.onLine){if(manual)toast('请联网后再检查更新');return}
+ checking=true;lastCheck=Date.now();updateButton();
+ try{
+  const reg=await navigator.serviceWorker.getRegistration();
+  if(!reg)throw Error();
+  await reg.update();
+  const worker=reg.installing||reg.waiting;
+  if(worker)await new Promise((resolve,reject)=>{
+   const timeout=setTimeout(()=>{worker.removeEventListener('statechange',done);reject(Error())},30000);
+   function done(){
+    if(!['activated','redundant'].includes(worker.state))return;
+    clearTimeout(timeout);worker.removeEventListener('statechange',done);
+    worker.state==='activated'?resolve():reject(Error())
+   }
+   worker.addEventListener('statechange',done);done()
+  });
+  reg.active?.postMessage('ready');
+  if(manual&&!newer&&!worker)toast('当前为 v'+appRelease+'，未检测到新版')
+ }catch{if(manual)toast('检查未完成，请稍后重试')}
+ finally{checking=false;updateButton()}
+}
+if(canUpdate){
+ const sw=navigator.serviceWorker;
+ sw.addEventListener('message',e=>{
+  offline=!!e.data?.ready;if($('#offline'))$('#offline').textContent=offlineText();
+  if(e.data?.release>appRelease&&!newer){
+   newer=true;updateButton();toast('新版已就绪，可在设置中打开')
+  }
+ });
+ sw.addEventListener('controllerchange',()=>sw.controller?.postMessage('ready'));
+ const existing=!!sw.controller;
+ sw.register('./sw.js',{updateViaCache:'none'}).then(()=>sw.ready).then(r=>{
+  r.active.postMessage('ready');if(existing)checkUpdate()
+ }).catch(()=>toast('尚未开启离线使用'));
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkUpdate()});
+ window.addEventListener('online',()=>checkUpdate())
 }
 render();tick();setInterval(tick,300)
